@@ -12,6 +12,7 @@
   },
   "selectors": {
     "prompt_area": [
+      "div[role='textbox'][contenteditable='true']",
       "div#ask-input[contenteditable='true']",
       "div[contenteditable='true'][id='ask-input']",
       "div.Publisher_input__fjtjQ div[contenteditable='true']",

@@ -2,7 +2,7 @@
   "name": "stepfun",
   "display_name": "StepFun",
   "aliases": ["stepfun"],
-  "service_url": "https://stepfun.ai",
+  "service_url": "https://chat.stepfun.com",
   "default_model": "stepfun-default",
   "allow_unlogged": false,
   "models": {
@@ -64,7 +64,7 @@
     }
   },
   "login_detection": {
-    "url_prefix": "https://stepfun.ai",
+    "url_prefix": "https://chat.stepfun.com",
     "url_deny_keywords": ["signin", "login"],
     "login_button_xpath": "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in') or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'sign in') or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'login')]",
     "authenticated_css_selectors": [

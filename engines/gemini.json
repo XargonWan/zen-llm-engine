@@ -67,6 +67,8 @@
     ],
     "base_account_selector": "#app-root > main > top-bar-actions > div > div.right-section > div.buttons-container.adv-upsell.ng-star-inserted > g1-dynamic-upsell-button",
     "response_area": [
+      "section[data-test-id='model-response'] > div:not([role='toolbar'])",
+      "section[data-test-id='model-response']",
       ".assistant-message",
       ".assistant",
       ".gemini-response",
@@ -83,8 +85,7 @@
       "message-content",
       ".message-content",
       "div[class*='response-text']",
-      "div[role='article']",
-      "article"
+      "div[role='article']"
     ],
     "accept_button": [
       "button[data-test-id='read-more-button']",

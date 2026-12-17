@@ -11,17 +11,21 @@
   },
   "selectors": {
     "prompt_area": [
+      "div[data-testid='chat-input']",
       "#main-content > main > div.top-5.z-10.mx-auto.w-full.max-w-2xl > div:nth-child(2) > div > div > fieldset > div.relative > div > div.flex.flex-col.m-3.5.gap-3 > div:nth-child(1) > div.w-full.overflow-y-auto.font-large.break-words.transition-opacity.duration-200.max-h-96.min-h-[3rem].pl-[6px].pt-[6px].[&_ .is-editor-empty]:before:!content-['']",
       "#main-content input[placeholder*='Type']",
       "div[contenteditable='true']",
       "textarea"
     ],
     "send_button": [
+      "button[data-testid='chat-input-send']",
       "#main-content > main > div.top-5.z-10.mx-auto.w-full.max-w-2xl > div:nth-child(2) > div > div > fieldset > div.relative > div > div.flex.flex-col.m-3.5.gap-3 > div.relative.flex.gap-2.w-full.items-center > div.shrink-0.flex.items-center > div > div > button",
       "button[aria-label*='Send']",
       "button[type='submit']"
     ],
     "response_area": [
+      "div[data-testid='assistant-message'] div.standard-markdown",
+      "div[data-testid='assistant-message']",
       "#main-content > div > div.h-full.flex.flex-col.overflow-hidden.md:pt-[var(--df-header-h,0px)] > div > div > div > div.flex-1.flex.flex-col.px-4.max-w-3xl.mx-auto.w-full.pt-1 > div:nth-child(2) > div > div.contents > div > div > div > div > p",
       "div[class*='response']",
       "p"
@@ -30,6 +34,10 @@
       "#main-content > div > div.h-full.flex.flex-col.overflow-hidden.md:pt-[var(--df-header-h,0px)] > div > div > div > div.sticky.bottom-0.mx-auto.w-full.pt-6.z-[5] > div:nth-child(2) > fieldset > div.relative > div > div.flex.flex-col.m-3.5.gap-3 > div.relative.flex.gap-2.w-full.items-center > div.shrink-0.flex.items-center > div > button",
       "button[aria-label*='Cancel']",
       "button[aria-label*='Stop']"
+    ],
+    "accept_button": [
+      "button[aria-label='Dismiss upgrade banner']",
+      "div.pointer-events-none.absolute.inset-0.hidden.md\\:block > div > div > span > button"
     ]
   },
   "media_support": {
@@ -53,6 +61,8 @@
     "url_deny_keywords": ["login", "signin", "auth"],
     "login_button_xpath": "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in') or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'sign in') or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'login')]",
     "authenticated_css_selectors": [
+      "div[data-testid='chat-input']",
+      "button[data-testid='user-menu-button']",
       "#main-content",
       "div[class*='chat']",
       "div[class*='conversation']"
