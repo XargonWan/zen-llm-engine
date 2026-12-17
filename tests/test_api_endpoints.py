@@ -29,6 +29,7 @@ def make_tab(**overrides):
     tab.evaluate = AsyncMock(return_value="")
     tab.reload = AsyncMock(return_value=None)
     tab.wait_for_ready_state = AsyncMock(return_value=True)
+    tab.send = AsyncMock(return_value=None)
     tab.get_content = AsyncMock(return_value="")
     tab.url = "https://example.com"
     for key, value in overrides.items():
@@ -4279,6 +4280,53 @@ def test_fill_input_still_types_short_plain_text(monkeypatch):
 
     typed = [c.args[0] for c in element.send_keys.await_args_list if c.args]
     assert "hello world" in typed
+
+
+def test_fill_input_falls_back_to_cdp_insert_when_the_editor_drops_characters(monkeypatch):
+    """A JS insert the editor mangles must not be repeated: CDP insertText is used.
+
+    Regression: a prompt carrying a pasted JSON-viewer dump (lone "{" and ":"
+    lines) was stored 17 characters short by the editor on every execCommand
+    insert, so all 5 attempts failed and the circuit breaker opened.
+    """
+    import tempfile
+
+    import zendriver as zd
+
+    from core.zendriver_llm_base import ZendriverLLMBase
+
+    engine = ZendriverLLMBase(
+        service_url="https://example.com",
+        model_limits_map={"default": 1000},
+        default_model="default",
+        profile_dir=tempfile.mkdtemp(),
+    )
+    text = "a\n{\nb\n:\n" + "x" * 6000
+    state = {"value": ""}
+
+    async def _apply(js, *args, **kwargs):
+        if "insertText" in js:
+            state["value"] = text.replace("{", "").replace(":", "")
+        elif "innerText" in js:
+            return state["value"]
+        return ""
+
+    async def _send(cmd):
+        if isinstance(cmd, tuple) and cmd[0] == "insert":
+            state["value"] = cmd[1]
+        elif isinstance(cmd, tuple) and cmd[0] == "key" and cmd[1] == "Delete":
+            state["value"] = ""
+
+    monkeypatch.setattr(zd.cdp.input_, "insert_text", lambda t: ("insert", t))
+    monkeypatch.setattr(zd.cdp.input_, "dispatch_key_event", lambda *a, **k: ("key", k.get("key")))
+    tab = make_tab()
+    tab.send = AsyncMock(side_effect=_send)
+    element = make_element(tag="div", apply_result=_apply)
+
+    asyncio.run(engine._fill_input(tab, element, text))
+
+    assert state["value"] == text
+    assert element.send_keys.await_count == 0
 
 
 # ---------------------------------------------------------------------------

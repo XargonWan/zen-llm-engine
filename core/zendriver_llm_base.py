@@ -2644,7 +2644,8 @@ class ZendriverLLMBase:
     # worth avoiding, and non-BMP characters (emoji) cannot be sent as CDP
     # "char" key events at all. Both were observed in production with the old
     # Selenium/ChromeDriver keyboard fallback, so it is kept only for short,
-    # BMP-safe text; anything else goes through the JS insertText path.
+    # BMP-safe text; anything else goes through the JS insertText path, and
+    # through CDP Input.insertText when the editor mangles that insert.
     SEND_KEYS_MAX_CHARS = 5000
 
     @staticmethod
@@ -2789,16 +2790,31 @@ class ZendriverLLMBase:
                     if not exec_ok and not self._send_keys_is_safe(text):
                         self._log_insert_mismatch(current, text)
                         logger.warning(
-                            "[zendriver] Not typing %d chars through the keyboard (bmp_safe=%s); retrying the JS insert instead",
+                            "[zendriver] Not typing %d chars through the keyboard (bmp_safe=%s); retrying with CDP insertText instead",
                             len(text), self._is_bmp_safe(text),
                         )
+                        # Repeating the same execCommand gives the same result (the
+                        # editor drops the same characters every time, live: lone
+                        # "{" / ":" lines of a pasted JSON viewer, so every retry of
+                        # that prompt failed). CDP Input.insertText commits the text
+                        # as native input, below the page's execCommand handling.
+                        # The editor is cleared with raw key events on the tab so
+                        # that nothing is ever typed through element.send_keys.
                         try:
-                            await element.apply(
-                                "(el) => { el.focus(); document.execCommand('selectAll', false, null);"
-                                f" document.execCommand('insertText', false, {text_json}); }}"
-                            )
+                            await element.click()
+                            ev = zd.cdp.input_.dispatch_key_event
+                            await tab.send(ev("rawKeyDown", modifiers=2, key="a", code="KeyA", windows_virtual_key_code=65, commands=["selectAll"]))
+                            await tab.send(ev("keyUp", modifiers=2, key="a", code="KeyA", windows_virtual_key_code=65))
+                            await tab.send(ev("rawKeyDown", key="Delete", code="Delete", windows_virtual_key_code=46))
+                            await tab.send(ev("keyUp", key="Delete", code="Delete", windows_virtual_key_code=46))
+                            await asyncio.sleep(0.2)
+                            leftover = await self._get_input_text(element)
+                            if leftover.strip():
+                                logger.warning("[zendriver] editor not empty before CDP insert (%d chars)", len(leftover))
+                            await tab.send(zd.cdp.input_.insert_text(text))
                         except Exception as exc:
-                            logger.warning("[zendriver] JS insert retry failed: %s", exc)
+                            logger.warning("[zendriver] CDP insertText failed: %s", exc)
+                        await asyncio.sleep(0.3)
                     elif not exec_ok:
                         self._log_insert_mismatch(current, text)
                         try:
