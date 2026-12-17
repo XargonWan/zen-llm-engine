@@ -115,6 +115,7 @@ matches a clickable element.
 | `send_button` | The button that submits the prompt. |
 | `response_area` | The container(s) of the assistant's replies. |
 | `stop` | The button that cancels an in-progress generation. |
+| `response_raw_view` | Optional object `{present, read, switch}` (each a list of selectors). For a UI that renders a pure-JSON reply as a widget (Gemini: a Tree/Code viewer) whose visible text is the widget chrome. `present` = the widget, `read` = the element holding the raw reply, `switch` = the control that reveals it. The engine reads `read` inside the nearest ancestor of the last widget, clicking `switch` only when it is empty. |
 
 **Tips for finding selectors:**
 - Open the site in Chrome DevTools → Inspect element → right-click → Copy → Copy selector.

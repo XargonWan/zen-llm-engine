@@ -66,6 +66,11 @@
       "button mat-icon[fonticon='mic']"
     ],
     "base_account_selector": "#app-root > main > top-bar-actions > div > div.right-section > div.buttons-container.adv-upsell.ng-star-inserted > g1-dynamic-upsell-button",
+    "response_raw_view": {
+      "present": ["[data-testid='json-yaml-tree-view']"],
+      "read": ["[data-testid='code-content']"],
+      "switch": ["[data-testid='code-block-header-mode-toggle'] [role='tab'][aria-selected='false']"]
+    },
     "response_area": [
       "section[data-test-id='model-response'] > div:not([role='toolbar'])",
       "section[data-test-id='model-response']",

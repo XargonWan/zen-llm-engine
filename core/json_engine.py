@@ -148,6 +148,8 @@ class JsonEngine(ZendriverLLMBase):
             self.limit_selectors = list(sel["limit"])
         if "error_indicators" in sel:
             self.error_indicator_selectors = list(sel["error_indicators"])
+        if "response_raw_view" in sel:
+            self.response_raw_view = dict(sel["response_raw_view"])
         if "send_button_blacklist" in sel:
             self.send_button_blacklist = list(sel["send_button_blacklist"])
         self.base_account_selector = sel.get("base_account_selector")

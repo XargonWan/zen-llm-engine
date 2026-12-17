@@ -475,6 +475,10 @@ class ZendriverLLMBase:
             "[data-testid='stop-button']",
         ]
         self.accept_button_selectors: list[str] = []
+        # Optional ``selectors.response_raw_view`` (see DEVELOPERS.md): for a UI
+        # that can render a reply as a widget (e.g. a JSON tree) whose visible
+        # text is not the reply itself.
+        self.response_raw_view: dict[str, Any] = {}
         self.limit_selectors: list[str] = []
         # A long conversation can fill the model's context. Some web UIs then stop
         # taking prompts and show a banner with a "new chat" button. When
@@ -2475,8 +2479,58 @@ class ZendriverLLMBase:
             pass
         return ""
 
+    async def _get_raw_view_text(self, tab: zd.Tab) -> str | None:
+        """Return the reply's raw text when the page renders it as a widget.
+
+        Some UIs show a reply that is pure JSON as an interactive tree whose
+        visible text is the widget chrome (``JSON Tree Code content_copy Copy
+        path ...``) and not the JSON. The engine descriptor names the widget
+        (``present``), the element holding its raw text (``read``) and the
+        control that reveals it (``switch``). Only the last widget on the page
+        is looked at, and ``read`` is searched in the nearest ancestor of the
+        widget that contains one, so an ordinary code block elsewhere in the
+        reply is never taken for it. The raw text is read first, so a view that
+        is already raw is never toggled back; ``switch`` is clicked only when
+        it is empty. Returns None when the descriptor declares nothing or the
+        widget is not on the page, and "" when the widget is there but its raw
+        text is not readable yet (still rendering): the caller must then not
+        fall back to the widget's visible text, which is only chrome.
+        """
+        cfg = self.response_raw_view
+        present, read, switch = cfg.get("present"), cfg.get("read"), cfg.get("switch")
+        if not (present and read and switch):
+            return None
+        script = (
+            "(async () => {"
+            f" const pr = {json.dumps(list(present))}, rd = {json.dumps(list(read))}, sw = {json.dumps(list(switch))};"
+            " const last = (root, sels) => { for (const s of sels) {"
+            "   const e = root.querySelectorAll(s); if (e.length) return e[e.length - 1]; } return null; };"
+            " const w = last(document, pr); if (!w) return null;"
+            " let scope = w; while (scope && !last(scope, rd)) scope = scope.parentElement;"
+            " if (!scope) return '';"
+            " const raw = () => { const el = last(scope, rd); return el ? (el.innerText || '').trim() : ''; };"
+            " let t = raw(); if (t) return t;"
+            " const b = last(scope, sw); if (!b) return '';"
+            " b.click();"
+            " for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 150));"
+            "   t = raw(); if (t) return t; }"
+            " return ''; })()"
+        )
+        try:
+            result = await tab.evaluate(script, await_promise=True)
+        except Exception as exc:
+            logger.debug("[zendriver] raw reply view unavailable: %s", exc)
+            return None
+        return result.strip() if isinstance(result, str) else None
+
     async def _get_latest_response_text(self, tab: zd.Tab) -> str:
         """Return latest non-empty text from response selectors, or empty if none."""
+        if self.response_raw_view:
+            raw = await self._get_raw_view_text(tab)
+            if raw is not None:
+                # "" = the widget is on the page but its raw text is not
+                # readable yet: report "no reply yet" instead of its chrome.
+                return raw
         candidates: list[str] = []
         logger.debug("[zendriver] _get_latest_response_text: trying selectors=%s", self.response_area_selectors)
         for sel in self.response_area_selectors:
@@ -3225,6 +3279,12 @@ class ZendriverLLMBase:
                     stop_visible = await self._stop_button_present(tab)
                     if self._stable_text_is_final(stop_visible, stable_counter, stop_visible_stable_polls):
                         response = await self._extract_response_text_from_element(container)
+                        if self.response_raw_view:
+                            raw = await self._get_raw_view_text(tab)
+                            if raw is not None:
+                                # "" = widget present, raw text not readable yet:
+                                # keep waiting rather than return its chrome.
+                                response = raw
                         if (
                             response and pre_send_text and not self._generation_was_active
                             and response.strip() == pre_send_text.strip()
@@ -3355,6 +3415,8 @@ class ZendriverLLMBase:
 
         if last_container is not None:
             result = await self._extract_response_text_from_element(last_container)
+            if self.response_raw_view:
+                result = await self._get_raw_view_text(tab) or result
         else:
             result = await self._get_latest_response_text(tab)
 

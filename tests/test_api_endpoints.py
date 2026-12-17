@@ -4329,6 +4329,94 @@ def test_fill_input_falls_back_to_cdp_insert_when_the_editor_drops_characters(mo
     assert element.send_keys.await_count == 0
 
 
+def _raw_view_engine():
+    import tempfile
+
+    from core.zendriver_llm_base import ZendriverLLMBase
+
+    return ZendriverLLMBase(
+        service_url="https://example.com",
+        model_limits_map={"default": 1000},
+        default_model="default",
+        profile_dir=tempfile.mkdtemp(),
+    )
+
+
+def test_response_raw_view_is_used_before_the_visible_text():
+    """A reply rendered as a widget is read from its raw element, not its chrome.
+
+    Regression: Gemini shows a pure-JSON reply as a JSON tree; the visible text
+    ("JSON Tree Code content_copy Copy path ...") reached the caller as the
+    reply, was unparseable, and drove the correction loop.
+    """
+    engine = _raw_view_engine()
+    engine.response_raw_view = {"present": ["#tree"], "read": ["#code"], "switch": ["#tab"]}
+    tab = make_tab(evaluate=AsyncMock(return_value=' {"actions": []}\n'))
+
+    assert asyncio.run(engine._get_latest_response_text(tab)) == '{"actions": []}'
+    script = tab.evaluate.await_args.args[0]
+    assert '"#tree"' in script and '"#code"' in script and '"#tab"' in script
+    assert tab.evaluate.await_args.kwargs == {"await_promise": True}
+
+
+def test_response_raw_view_is_inert_without_a_descriptor():
+    engine = _raw_view_engine()
+    tab = make_tab()
+
+    assert asyncio.run(engine._get_raw_view_text(tab)) is None
+    assert tab.evaluate.await_count == 0
+
+
+def test_response_raw_view_absent_widget_falls_back_to_the_normal_path():
+    engine = _raw_view_engine()
+    engine.response_raw_view = {"present": ["#tree"], "read": ["#code"], "switch": ["#tab"]}
+    tab = make_tab(evaluate=AsyncMock(return_value=None))
+
+    assert asyncio.run(engine._get_raw_view_text(tab)) is None
+
+
+def test_response_raw_view_present_but_unreadable_never_returns_the_chrome():
+    """Widget on the page, raw text not there yet: report "no reply yet"."""
+    engine = _raw_view_engine()
+    engine.response_raw_view = {"present": ["#tree"], "read": ["#code"], "switch": ["#tab"]}
+    tab = make_tab(evaluate=AsyncMock(return_value=""))
+    tab.query_selector_all = AsyncMock(side_effect=AssertionError("must not read the visible text"))
+
+    assert asyncio.run(engine._get_latest_response_text(tab)) == ""
+
+
+def test_gemini_descriptor_declares_the_raw_reply_view():
+    from core.json_engine import JsonEngine  # noqa: F401  (descriptor loader)
+    import json as _json
+    from pathlib import Path
+
+    cfg = _json.loads((Path(__file__).resolve().parents[1] / "engines" / "gemini.json").read_text())
+    view = cfg["selectors"]["response_raw_view"]
+    assert view["present"] and view["read"] and view["switch"]
+
+
+def test_wait_for_response_returns_the_raw_view_instead_of_the_widget_chrome(monkeypatch):
+    """The settled reply is the widget's raw text, not its visible chrome.
+
+    Regression: the watcher returned the container's innerText, which for a
+    JSON reply shown as a tree is "JSON Tree Code content_copy Copy path ...".
+    """
+    engine = _raw_view_engine()
+    engine.response_area_selectors = ["div.response"]
+    engine.stop_selectors = []
+    engine.response_raw_view = {"present": ["#tree"], "read": ["#code"], "switch": ["#tab"]}
+    chrome = "JSON\nTree\nCode\ncontent_copy\nCopy path"
+    tab = make_tab(
+        query_selector_all=AsyncMock(side_effect=lambda sel: [make_element(apply_result=chrome)] if sel == "div.response" else []),
+        evaluate=AsyncMock(return_value='{"actions": []}'),
+        url="https://example.com",
+    )
+    monkeypatch.setenv("SELENIUM_RESPONSE_MAX_WAIT", "5")
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+
+    assert asyncio.run(engine._wait_for_response(tab)) == '{"actions": []}'
+
+
 # ---------------------------------------------------------------------------
 # Terminal mode — /v1/chat/completions with "mode": "terminal"
 # ---------------------------------------------------------------------------
