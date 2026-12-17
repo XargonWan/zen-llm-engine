@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,7 @@ class JsonEngine(ZendriverLLMBase):
 
         # ------------------------------------------------------------------ login rules
         self._login_cfg: dict[str, Any] = config.get("login_detection", {})
+        self._intervention_cfg: dict[str, Any] = config.get("intervention_detection", {})
         # True once the "state undetermined" fallback was logged for the
         # current streak; cleared whenever a definite state is observed.
         self._login_fallback_warned: bool = False
@@ -214,11 +216,13 @@ class JsonEngine(ZendriverLLMBase):
     # ---------------------------------------------------------------------- login markers
 
     # One CDP round-trip instead of find-then-probe per element: no stale
-    # node handles, and "visible" means a non-empty bounding box.
+    # node handles, and "visible" means a non-empty bounding box that is not visibility:hidden
+    # (a dismissed dialog can stay in the DOM with its size but hidden).
     _ANY_VISIBLE_JS = (
         "((sels) => sels.some((s) => { try { return Array.from("
         "document.querySelectorAll(s)).some((e) => { const r = "
-        "e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }); } "
+        "e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && "
+        "getComputedStyle(e).visibility !== 'hidden'; }); } "
         "catch (_) { return false; } }))(__SELECTORS__)"
     )
 
@@ -231,6 +235,53 @@ class JsonEngine(ZendriverLLMBase):
             return (await tab.evaluate(expression)) is True
         except Exception:
             return False
+
+    async def _human_check_pending(self, tab: Any) -> bool:  # type: ignore[override]
+        """True if a declared ``human_check_css`` marker is visible right now."""
+        return await self._css_any_visible(tab, self._intervention_cfg.get("human_check_css", []))
+
+    _WIDGET_BOX_JS = (
+        "(() => { for (const e of document.querySelectorAll(__SELECTOR__)) {"
+        " const r = e.getBoundingClientRect();"
+        " if (r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden')"
+        " return [r.x, r.y, r.width, r.height]; }"
+        " return null; })()"
+    )
+
+    async def _try_human_check_click(self, tab: Any) -> bool:  # type: ignore[override]
+        """Click the declared widget once, then wait for the check to clear.
+
+        ``human_check_click_css`` selects the widget's box; the click lands
+        ``human_check_click_offset_x`` px from its left edge (default 30, where a
+        checkbox sits) at mid height. ``human_check_settle_seconds`` (default 12)
+        bounds the wait. Never raises: a failed attempt just means a human is needed.
+        """
+        cfg = self._intervention_cfg
+        selector = cfg.get("human_check_click_css")
+        if not selector:
+            return False
+        try:
+            box = await tab.evaluate(
+                self._WIDGET_BOX_JS.replace("__SELECTOR__", json.dumps(str(selector))),
+                return_by_value=True,
+            )
+            if not box:
+                return False
+            x = float(box[0]) + float(cfg.get("human_check_click_offset_x", 30))
+            y = float(box[1]) + float(box[3]) / 2
+            await tab.mouse_move(x - 40, y - 20)
+            await asyncio.sleep(0.4)
+            await tab.mouse_move(x, y)
+            await asyncio.sleep(0.3)
+            await tab.mouse_click(x, y)
+            deadline = time.time() + float(cfg.get("human_check_settle_seconds", 12))
+            while time.time() < deadline:
+                await asyncio.sleep(1.0)
+                if not await self._human_check_pending(tab):
+                    return True
+        except Exception as exc:
+            logger.warning("[json_engine:%s] automatic human-check click failed: %s", self.display_name, exc)
+        return False
 
     async def _login_css_marker_visible(self, tab: Any) -> bool:
         """True if a ``login_button_css`` marker is visible right now.

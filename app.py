@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from collections.abc import AsyncIterator
 from typing import Any, Dict, Set
 
 from fastapi import FastAPI, HTTPException, Request
@@ -39,7 +40,7 @@ from db.db import (
     inc_responses,
 )
 from core.engine_manager import EngineManager
-from core.errors import EngineUnavailableError
+from core.errors import EngineUnavailableError, ManualInterventionRequired
 from core import debug_mode, proc_utils
 from core import terminal_tools
 from core.terminal_mode import build_terminal_prompt, is_terminal_mode
@@ -427,11 +428,68 @@ app = FastAPI(title="Zen LLM Engine", version="0.1", lifespan=_lifespan)
 _STARTED_AT = time.time()
 
 
+_MANUAL_INTERVENTION_DEFAULT = (
+    "⚠️ Il modello {engine} richiede intervento manuale: serve completare "
+    "una verifica umana nel browser. Riprova dopo averla completata."
+)
+
+
+def _manual_intervention_text(engine_name: str) -> str:
+    """The notice handed to the caller instead of an answer. ``{engine}`` is the display name."""
+    desc = EngineManager.get()._descriptors.get(engine_name)
+    label = getattr(desc, "display_name", None) or engine_name
+    template = os.getenv("ZEN_MANUAL_INTERVENTION_MESSAGE") or _MANUAL_INTERVENTION_DEFAULT
+    return template.replace("{engine}", label)
+
+
+async def _manual_intervention_response(request: Request, engine_name: str) -> Any:
+    """Answer with the notice as a normal completion, so the caller forwards it to the user.
+
+    A challenge only a person can pass is not an error the caller can retry its way
+    out of; the message has to reach the user. Streaming requests get SSE chunks.
+    """
+    text = _manual_intervention_text(engine_name)
+    try:
+        stream = bool((await _safe_parse_json(request)).get("stream", False))
+    except Exception:
+        stream = False
+    if stream:
+        chunk_id = f"llm_{int(time.time())}"
+
+        async def _notice() -> AsyncIterator[str]:
+            yield _openai_chunk(chunk_id, engine_name, text, None)
+            yield _openai_chunk(chunk_id, engine_name, "", "stop")
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(_notice(), media_type="text/event-stream")
+    return JSONResponse(
+        status_code=200,
+        content={
+            "id": f"llm_{int(time.time())}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": engine_name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text, "tool_calls": None},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "engine": engine_name,
+            "manual_intervention": True,
+        },
+    )
+
+
 @app.exception_handler(EngineUnavailableError)
 async def _engine_unavailable_handler(
     request: Request, exc: EngineUnavailableError
-) -> JSONResponse:
+) -> Any:
     """Map an open circuit breaker to a clear 503 that clients can back off on."""
+    if exc.reason == "manual":
+        return await _manual_intervention_response(request, exc.engine)
     message = str(exc)
     return JSONResponse(
         status_code=503,
@@ -1224,6 +1282,15 @@ async def _prompt(
                         yield _openai_chunk(chunk_id, result_obj.model_name, "", "stop")
                     yield "data: [DONE]\n\n"
                 except Exception as e:
+                    if isinstance(e, ManualInterventionRequired) or (
+                        isinstance(e, EngineUnavailableError) and e.reason == "manual"
+                    ):
+                        inc_errors()
+                        notice = _manual_intervention_text(engine_name)
+                        yield _openai_chunk(f"llm_{int(time.time())}", engine_name, notice, None)
+                        yield _openai_chunk(f"llm_{int(time.time())}", engine_name, "", "stop")
+                        yield "data: [DONE]\n\n"
+                        return
                     if isinstance(e, EngineUnavailableError):
                         inc_errors()
                         raise
@@ -1296,6 +1363,10 @@ async def _prompt(
         raise HTTPException(status_code=503, detail="Request cancelled due to reset")
     except HTTPException:
         raise
+    except ManualInterventionRequired:
+        # A human check blocked this very request: hand the caller the notice.
+        inc_errors()
+        return await _manual_intervention_response(req, engine_name)
     except EngineUnavailableError:
         # Breaker opened while this request was queued: surface the 503 as-is,
         # without writing a (potentially huge) prompt row for every rejection.

@@ -27,7 +27,7 @@ import app as app_module
 from app import app
 from core import proc_utils
 from core.engine_manager import EngineDescriptor, EngineManager
-from core.errors import EngineUnavailableError, LoginRequiredError
+from core.errors import EngineUnavailableError, LoginRequiredError, ManualInterventionRequired
 from core.json_engine import JsonEngine
 
 linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
@@ -936,3 +936,109 @@ def test_starting_a_login_pauses_the_engine_and_a_logged_in_result_resumes_it(ap
     client.post("/login/chatgpt")
     assert not mgr.login_blocked("chatgpt")
     assert _chat(client).status_code == 200
+
+
+# --- human verification ("verify you are human") -----------------------------
+
+
+def _wire_human_check(engine: JsonEngine, *, pending: bool, click_clears: bool) -> MagicMock:
+    engine._generate_response_once = AsyncMock(
+        side_effect=[RuntimeError("selenium_response_detection_timeout: nothing appeared"), "pong"]
+        if click_clears
+        else RuntimeError("selenium_response_detection_timeout: nothing appeared")
+    )
+    engine._reset_driver = AsyncMock()
+    engine._login_lost = AsyncMock(return_value=False)
+    engine.driver = MagicMock()
+    engine.peek_human_check = AsyncMock(return_value=pending)
+    engine._try_human_check_click = AsyncMock(return_value=click_clears)
+    return engine._reset_driver
+
+
+def test_human_check_cleared_by_the_automatic_click_retries_the_request(tmp_path):
+    engine = _bare_engine(tmp_path, allow_unlogged=False)
+    reset = _wire_human_check(engine, pending=True, click_clears=True)
+    assert asyncio.run(engine._generate_response_retry_loop("hello")) == "pong"
+    engine._try_human_check_click.assert_awaited_once()
+    reset.assert_not_awaited()
+
+
+def test_human_check_that_survives_the_click_asks_for_manual_intervention(tmp_path):
+    engine = _bare_engine(tmp_path, allow_unlogged=False)
+    reset = _wire_human_check(engine, pending=True, click_clears=False)
+    with pytest.raises(ManualInterventionRequired):
+        asyncio.run(engine._generate_response_retry_loop("hello"))
+    assert engine._generate_response_once.await_count == 1
+    engine._try_human_check_click.assert_awaited_once()  # one click, never a loop
+    reset.assert_not_awaited()  # the page the operator must click stays as it is
+
+
+def test_manual_intervention_trips_its_own_breaker_and_fails_queued_jobs():
+    async def _run():
+        mgr = _manager("eng")
+        gate = asyncio.Event()
+
+        async def _blocked():
+            await gate.wait()
+            raise ManualInterventionRequired("human check")
+
+        mgr.engines["eng"] = ScriptedEngine([_blocked])
+        first = asyncio.ensure_future(mgr.enqueue("eng", "1"))
+        await asyncio.sleep(0.05)
+        queued = asyncio.ensure_future(mgr.enqueue("eng", "2"))
+        await asyncio.sleep(0.05)
+        gate.set()
+        results = await asyncio.gather(first, queued, return_exceptions=True)
+        return results, mgr
+
+    results, mgr = asyncio.run(_run())
+    assert isinstance(results[0], ManualInterventionRequired)
+    assert isinstance(results[1], EngineUnavailableError) and results[1].reason == "manual"
+    assert mgr._health["eng"].breaker_reason == "manual"
+
+
+def test_manual_breaker_is_not_half_opened_by_a_cooldown():
+    async def _run():
+        mgr = _manager("eng")
+        mgr.engines["eng"] = ScriptedEngine([ManualInterventionRequired("human check")])
+        with pytest.raises(ManualInterventionRequired):
+            await mgr.enqueue("eng", "p")
+        mgr._health["eng"].breaker_opened_at = time.time() - 10_000
+        with pytest.raises(EngineUnavailableError) as info:
+            await mgr.enqueue("eng", "p")
+        return info.value.reason
+
+    assert asyncio.run(_run()) == "manual"
+
+
+def test_chat_answers_with_the_manual_intervention_notice_instead_of_an_error(api):
+    client, mgr, _engine = api
+    mgr._trip("chatgpt", "manual")
+    response = _chat(client)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["manual_intervention"] is True
+    content = body["choices"][0]["message"]["content"]
+    assert "intervento manuale" in content and "chatgpt" in content.lower()
+
+
+def test_streaming_chat_gets_the_manual_intervention_notice_as_sse(api):
+    client, mgr, _engine = api
+    mgr._trip("chatgpt", "manual")
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "chatgpt", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "intervento manuale" in response.text and "[DONE]" in response.text
+
+
+def test_human_check_is_found_before_a_freeze_refresh_destroys_it():
+    """The freeze handler reloads the page; the retry loop would then see no check."""
+    import inspect
+
+    from core.zendriver_llm_base import ZendriverLLMBase
+
+    source = inspect.getsource(ZendriverLLMBase)
+    assert source.index("human_check_pending") < source.index("Attempting page refresh for %s recovery")

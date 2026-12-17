@@ -4544,3 +4544,21 @@ def test_wait_for_response_accepts_text_when_a_stuck_stop_button_never_goes_away
     assert result == "Hello there"
     assert state["poll"] >= 2 + 8  # 8 unchanged polls with the stop button visible
     tab.reload.assert_not_called()
+
+
+def test_verify_input_text_ignores_zero_width_markers():
+    """A rich-text editor (Lexical) appends zero-width characters to what was
+    typed. They are not part of the prompt, so verification must not count them."""
+    from core.zendriver_llm_base import ZendriverLLMBase
+
+    engine = ZendriverLLMBase(
+        service_url="https://example.com",
+        model_limits_map={"default": 1000},
+        default_model="default",
+    )
+
+    class FakeElement:
+        async def apply(self, _js: str) -> str:
+            return "Rispondi solo con la parola: pong\u200b\u200c"
+
+    assert asyncio.run(engine._verify_input_text(FakeElement(), "Rispondi solo con la parola: pong")) is True

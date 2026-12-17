@@ -178,6 +178,28 @@ session can work. The legacy `login_button_xpath` is **not** used for this: the
 existing XPath rules are broad (one matches any `data-slot='button'`) and would
 disable healthy engines. Use precise selectors: a false positive stops the engine.
 
+#### `intervention_detection`
+
+Opt-in handling of a check that only a person is meant to pass ("verify you are
+human"). When a generation attempt fails *and* a `human_check_css` marker is visible,
+the engine first makes **one** automatic click on the widget; if the check is gone
+it retries the request, otherwise it raises `ManualInterventionRequired` without
+retrying or resetting the browser (the operator has to click on that very page).
+
+| Key | Effect |
+|-----|--------|
+| `human_check_css` | List of selectors; any visible one means a human check is showing. |
+| `human_check_click_css` | Selector of the widget's box to click once (optional; without it no click is tried). |
+| `human_check_click_offset_x` | Pixels from the box's left edge where the click lands, at mid height (default `30`, where a checkbox sits). |
+| `human_check_settle_seconds` | How long to wait for the check to clear after the click (default `12`). |
+
+The circuit breaker opens with `reason: "manual"` (never half-opened by a cooldown;
+the passive watcher closes it once the marker is gone). The API then answers with a
+**normal 200 completion** (SSE when `stream` is set) whose text is the notice
+*"⚠️ Il modello {engine} richiede intervento manuale…"* and a `manual_intervention: true`
+field, so the caller forwards it to the user. Override the text with
+`ZEN_MANUAL_INTERVENTION_MESSAGE` (`{engine}` is the display name).
+
 ---
 
 ## Option B — Python engine

@@ -41,7 +41,11 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Optional
 
 from core import proc_utils
-from core.errors import EngineUnavailableError, LoginRequiredError
+from core.errors import (
+    EngineUnavailableError,
+    LoginRequiredError,
+    ManualInterventionRequired,
+)
 
 if TYPE_CHECKING:
     from core.zendriver_llm_base import ZendriverLLMBase
@@ -341,7 +345,7 @@ class EngineHealth:
     last_error: str | None = None
     last_error_at: float | None = None
     breaker_open: bool = False
-    breaker_reason: str | None = None  # "login" | "failures"
+    breaker_reason: str | None = None  # "login" | "manual" | "failures"
     breaker_opened_at: float | None = None
     retry_at: float | None = None  # "failures" only: when one trial is allowed
     cooldown: float = 0.0
@@ -550,7 +554,7 @@ class EngineManager:
         )
 
     def _unavailable(self, canonical: str, h: EngineHealth, now: float) -> EngineUnavailableError:
-        if h.breaker_reason == "login":
+        if h.breaker_reason in ("login", "manual"):
             retry_after = _env_int("ZEN_LOGIN_RETRY_AFTER", 60)
         elif h.trial_in_flight:
             retry_after = 30
@@ -609,6 +613,9 @@ class EngineManager:
         h = self._health_for(canonical)
         h.last_error = str(exc)[:300]
         h.last_error_at = _time.time()
+        if isinstance(exc, ManualInterventionRequired):
+            self._trip(canonical, "manual")
+            return
         if isinstance(exc, LoginRequiredError):
             self._trip(canonical, "login")
             return
@@ -1096,13 +1103,18 @@ class EngineManager:
         from core.zendriver_llm_base import _BROWSER_ACCESS_LOCK
 
         for name, h in list(self._health.items()):
-            if not (h.breaker_open and h.breaker_reason == "login"):
+            if not (h.breaker_open and h.breaker_reason in ("login", "manual")):
                 continue
             engine = self.engines.get(name)
             if engine is None or _BROWSER_ACCESS_LOCK.locked():
                 continue
             try:
-                state = await asyncio.wait_for(engine.peek_login_state(), timeout=8.0)
+                if h.breaker_reason == "manual":
+                    # Recovered once the human check is no longer on the page.
+                    pending = await asyncio.wait_for(engine.peek_human_check(), timeout=8.0)
+                    state = (not pending) if pending is not None else None
+                else:
+                    state = await asyncio.wait_for(engine.peek_login_state(), timeout=8.0)
             except Exception:
                 state = None
             if state is True:

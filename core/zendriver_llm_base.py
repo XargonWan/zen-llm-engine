@@ -33,7 +33,7 @@ from zendriver.core.keys import KeyEvents, KeyModifiers, SpecialKeys
 
 from core.terminal_mode import AGENT_TAIL_MARKER
 from core import debug_mode, proc_utils
-from core.errors import LoginRequiredError
+from core.errors import LoginRequiredError, ManualInterventionRequired
 
 logger = logging.getLogger("zendriver_llm_base")
 
@@ -1069,6 +1069,37 @@ class ZendriverLLMBase:
         """
         return None
 
+    async def _human_check_pending(self, tab: Any) -> bool:
+        """True only on positive evidence of a challenge a human must pass.
+
+        Read-only (never navigates or clicks). The default has no evidence;
+        engines that declare ``intervention_detection`` override it.
+        """
+        return False
+
+    async def _try_human_check_click(self, tab: Any) -> bool:
+        """One automatic attempt at clearing the check. True if it is gone after.
+
+        The default does nothing; engines that declare how to reach the widget
+        (``intervention_detection.human_check_click_css``) override it.
+        """
+        return False
+
+    async def peek_human_check(self) -> bool | None:
+        """Non-navigating probe of the current page: True while a human check shows.
+
+        ``None`` when it cannot tell (no driver). Also used by the background
+        watcher to close the "manual" breaker once the operator has passed it.
+        """
+        tab = self.driver
+        if tab is None:
+            return None
+        try:
+            return bool(await asyncio.wait_for(self._human_check_pending(tab), timeout=5.0))
+        except Exception as exc:
+            logger.debug("[zendriver] human-check peek failed: %s", exc)
+            return None
+
     async def _login_lost(self) -> bool:
         """Bounded, never-raising wrapper around :meth:`_peek_logged_out`."""
         tab = self.driver
@@ -1723,6 +1754,7 @@ class ZendriverLLMBase:
         self._page_refresh_attempts = 0
         refusals_left = max(0, int(self._refusal_retries)) if self._refusal_markers else 0
         refusals_seen = 0
+        human_check_clicked = False
         for attempt in range(max_attempts):
             try:
                 response = await self._generate_response_once(prompt, media)
@@ -1754,6 +1786,29 @@ class ZendriverLLMBase:
 
                 if isinstance(e, LoginRequiredError):
                     raise
+
+                # A challenge meant for a person ("verify you are human"). One
+                # automatic click on the widget first; if the check is still there
+                # a human must pass it, and retrying or resetting the browser would
+                # wipe the very page they have to click on.
+                if not self._is_dead_session(e) and await self.peek_human_check():
+                    if not human_check_clicked and self.driver is not None:
+                        human_check_clicked = True
+                        logger.warning(
+                            "[zendriver] Attempt %d failed behind a human-verification check — "
+                            "trying one automatic click (%s)", attempt + 1, e,
+                        )
+                        if await self._try_human_check_click(self.driver):
+                            logger.info("[zendriver] Human-verification check cleared automatically; retrying")
+                            self._navigate_on_next_attempt = True
+                            continue
+                    logger.error(
+                        "[zendriver] Attempt %d failed and the page still shows a human-verification "
+                        "check — manual intervention required, not retrying (%s)", attempt + 1, e,
+                    )
+                    raise ManualInterventionRequired(
+                        f"manual intervention required: human verification ({e})"
+                    ) from e
 
                 if isinstance(e, CdpWedgedError):
                     # The browser stopped answering. Resetting it (graceful stop
@@ -2576,7 +2631,13 @@ class ZendriverLLMBase:
         logger.warning("[zendriver] No interactable element found")
         return None
 
+    # Rich-text editors (Lexical, ProseMirror) append zero-width marker characters
+    # to their content. ``str.split()`` does not treat them as whitespace, so they
+    # made a correctly-typed prompt fail verification by two characters.
+    _ZERO_WIDTH_RE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
     def _normalize_input_text(self, text: str) -> str:
+        text = self._ZERO_WIDTH_RE.sub("", text)
         return " ".join(text.replace("\r\n", "\n").strip().split())
 
     # Very long text is slow enough through per-character CDP key events to be
@@ -2632,9 +2693,9 @@ class ZendriverLLMBase:
         except Exception:
             return ""
 
-    @staticmethod
-    def _strip_all_whitespace(text: str) -> str:
-        return "".join(text.split())
+    @classmethod
+    def _strip_all_whitespace(cls, text: str) -> str:
+        return "".join(cls._ZERO_WIDTH_RE.sub("", text).split())
 
     async def _verify_input_text(self, element: Any, expected: str) -> bool:
         expected_norm = self._normalize_input_text(expected)
@@ -3112,6 +3173,7 @@ class ZendriverLLMBase:
         if silent_freeze_threshold is None:
             silent_freeze_threshold = float(os.getenv("SELENIUM_SILENT_FREEZE_THRESHOLD", "10"))
         stop_visible_stable_polls = self._stop_visible_stable_polls(silent_freeze_threshold)
+        human_check_clicks = 0
 
         while time.time() < deadline and (time.time() - wait_start) < hard_cap:
             raise_if_cdp_wedged()
@@ -3176,6 +3238,24 @@ class ZendriverLLMBase:
                 and stable_counter >= stop_visible_stable_polls
                 and (current_text_length > 0 or current_child_count > 0)
             )
+            # A human check stalls the reply until it is passed. Try the engine's own
+            # automatic click right here and keep waiting on the same send (the reply
+            # follows once it clears); only a check that survives needs a person.
+            if (
+                not self._generation_was_active
+                and current_text_length == 0
+                and (time.time() - wait_start) > 6.0
+                and await self.peek_human_check()
+            ):
+                if human_check_clicks < 2:
+                    human_check_clicks += 1
+                    logger.warning("[zendriver] Human-verification check during the response wait — trying an automatic click")
+                    if await self._try_human_check_click(tab):
+                        logger.info("[zendriver] Human-verification check cleared automatically; still waiting for the reply")
+                        wait_start = time.time()
+                        last_activity_time = time.time()
+                        continue
+                raise ManualInterventionRequired("manual intervention required: human verification")
             no_progress_grace = max(silent_freeze_threshold * 2, 30.0)
             is_no_progress_freeze = (
                 not self._generation_was_active
@@ -3190,6 +3270,11 @@ class ZendriverLLMBase:
                     "[zendriver] %s detected: Stop button visible but no proper UI transition (inactive %.1fs, text_len=%d, stable=%d)",
                     freeze_reason, time.time() - last_activity_time, current_text_length, stable_counter,
                 )
+                # A human check explains the stall; reloading would only destroy it.
+                if await self.peek_human_check():
+                    raise RuntimeError(
+                        "human_check_pending: %s while a human-verification check is showing" % freeze_reason
+                    )
                 if self._page_refresh_attempts < self._max_page_refresh_attempts:
                     refreshed = False
                     try:
