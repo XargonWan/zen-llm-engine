@@ -438,7 +438,9 @@ def _manual_intervention_text(engine_name: str) -> str:
     """The notice handed to the caller instead of an answer. ``{engine}`` is the display name."""
     desc = EngineManager.get()._descriptors.get(engine_name)
     label = getattr(desc, "display_name", None) or engine_name
-    template = os.getenv("ZEN_MANUAL_INTERVENTION_MESSAGE") or _MANUAL_INTERVENTION_DEFAULT
+    template = (
+        os.getenv("ZEN_MANUAL_INTERVENTION_MESSAGE") or _MANUAL_INTERVENTION_DEFAULT
+    )
     return template.replace("{engine}", label)
 
 
@@ -472,7 +474,11 @@ async def _manual_intervention_response(request: Request, engine_name: str) -> A
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": text, "tool_calls": None},
+                    "message": {
+                        "role": "assistant",
+                        "content": text,
+                        "tool_calls": None,
+                    },
                     "finish_reason": "stop",
                 }
             ],
@@ -1152,6 +1158,13 @@ async def _prompt(
         )
         if not task.strip() and not blocks and not media_items:
             raise HTTPException(status_code=400, detail="Missing prompt/messages")
+        logger.info(
+            "[terminal_tools] request with %d tool(s): answering as a terminal session "
+            "(task %d chars, %d replayed block(s))",
+            len(specs),
+            len(task),
+            len(blocks),
+        )
         session = terminal_tools.fit_session(
             terminal_tools.Session(
                 specs,
@@ -1287,8 +1300,12 @@ async def _prompt(
                     ):
                         inc_errors()
                         notice = _manual_intervention_text(engine_name)
-                        yield _openai_chunk(f"llm_{int(time.time())}", engine_name, notice, None)
-                        yield _openai_chunk(f"llm_{int(time.time())}", engine_name, "", "stop")
+                        yield _openai_chunk(
+                            f"llm_{int(time.time())}", engine_name, notice, None
+                        )
+                        yield _openai_chunk(
+                            f"llm_{int(time.time())}", engine_name, "", "stop"
+                        )
                         yield "data: [DONE]\n\n"
                         return
                     if isinstance(e, EngineUnavailableError):

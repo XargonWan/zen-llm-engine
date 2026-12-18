@@ -56,7 +56,7 @@ def test_catalog_lists_installed_commands_without_forbidden_words():
     )
     assert "list_cities" in catalog
     assert not re.search(
-        r"agent|tool|roleplay|json|\bmode\b", catalog.split("\n", 1)[0], re.I
+        r"agent|tool|roleplay|json|\bmode\b", catalog.split("\n", 1)[0], re.IGNORECASE
     )
     assert tt.render_catalog(SPECS, tt.STYLE_BASH) == ""
 
@@ -83,7 +83,7 @@ def test_conversation_is_split_into_task_and_a_replayed_session():
         {"role": "user", "content": "and tomorrow?"},
     ]
     task, blocks = tt.split_conversation(messages, _text_of)
-    assert task == "Be brief.\n\nWeather in Rome?"
+    assert task == f"Weather in Rome?\n\n{tt.NOTES_HEADING}\nBe brief."
     assert blocks == ["$ get_weather --city Rome --days 2\nsunny, 24C", "and tomorrow?"]
 
 
@@ -295,8 +295,36 @@ def test_the_task_is_put_as_a_person_at_a_terminal_who_cannot_show_the_machine()
 
 
 def test_the_operator_frame_never_names_agents_tools_or_json():
-    assert not re.search(r"agent|tool|roleplay|json|\bmode\b", tt.OPERATOR_INTRO, re.IGNORECASE)
+    assert not re.search(
+        r"agent|tool|roleplay|json|\bmode\b", tt.OPERATOR_INTRO, re.IGNORECASE
+    )
 
 
 def test_an_empty_task_adds_no_frame():
     assert tt.compose("", "", "") == ""
+
+
+def test_the_clients_system_message_follows_the_request_as_notes():
+    messages = [
+        {"role": "system", "content": "STANDING-INSTRUCTIONS"},
+        {"role": "user", "content": "Read the file."},
+    ]
+    task, blocks = tt.split_conversation(messages, lambda c: str(c))
+    assert blocks == []
+    assert task.startswith("Read the file.")
+    assert (
+        task.index("Read the file.")
+        < task.index(tt.NOTES_HEADING)
+        < task.index("STANDING-INSTRUCTIONS")
+    )
+
+
+def test_notes_heading_does_not_name_agents_tools_or_json():
+    assert not re.search(r"agent|tool|json|\bmode\b", tt.NOTES_HEADING, re.IGNORECASE)
+
+
+def test_without_a_system_message_the_task_is_unchanged():
+    task, _ = tt.split_conversation(
+        [{"role": "user", "content": "Hi"}], lambda c: str(c)
+    )
+    assert task == "Hi"

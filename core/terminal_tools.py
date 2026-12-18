@@ -23,8 +23,9 @@ import json
 import re
 import shlex
 import uuid
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable, Sequence
+from typing import Any
 
 from core.terminal_mode import END_MARKER, build_terminal_prompt
 
@@ -166,6 +167,14 @@ def _loads(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+#: Roles that carry the client's standing instructions rather than the question.
+_NOTE_ROLES = frozenset({"system", "developer"})
+NOTES_HEADING = (
+    "Notes I was handed with this task (they may describe other ways of answering; "
+    "answer only as described at the end of this message):"
+)
+
+
 def split_conversation(
     messages: Sequence[Any], text_of: Callable[[Any], str]
 ) -> tuple[str, list[str]]:
@@ -176,6 +185,7 @@ def split_conversation(
     its output; other text is plain prose from the person.
     """
     task: list[str] = []
+    notes: list[str] = []
     blocks: list[str] = []
     index_by_call: dict[str, int] = {}
     started = False
@@ -202,9 +212,19 @@ def split_conversation(
                 blocks[slot] += ("\n" + text) if text else ""
             elif text:
                 blocks.append(text)
+        elif role in _NOTE_ROLES and not started:
+            if text:
+                notes.append(text)
         elif text:
             (blocks if started else task).append(text)
-    return "\n\n".join(task), blocks
+    request = "\n\n".join(task)
+    if notes:
+        # What the client put in its system message is background for the person, not the
+        # question: it can be long and describe how the client wants answers shaped. The
+        # request comes first and the notes after it, labelled, so the frame below
+        # (commands only) is still what the model is answering.
+        request = f"{request}\n\n{NOTES_HEADING}\n" + "\n\n".join(notes)
+    return request, blocks
 
 
 #: Who is who. Asked "read this file" a chat model answers that it cannot reach files; asked
