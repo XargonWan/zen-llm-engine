@@ -281,3 +281,22 @@ def test_end_before_anything_ran_is_asked_again_then_answered_plainly():
         .rstrip()
         .endswith("Answer in plain words. No commands, just the answer.")
     )
+
+
+def test_the_task_is_put_as_a_person_at_a_terminal_who_cannot_show_the_machine():
+    prompt = tt.compose(
+        "Read /data/book.odt and tell me how it starts.", "cmd  # x", ""
+    )
+    assert prompt.startswith("I am at the terminal of a Linux machine")
+    assert "You cannot see this machine" in prompt
+    assert "My task:\nRead /data/book.odt and tell me how it starts." in prompt
+    # the catalog still follows the task
+    assert prompt.index("My task:") < prompt.index("cmd  # x")
+
+
+def test_the_operator_frame_never_names_agents_tools_or_json():
+    assert not re.search(r"agent|tool|roleplay|json|\bmode\b", tt.OPERATOR_INTRO, re.IGNORECASE)
+
+
+def test_an_empty_task_adds_no_frame():
+    assert tt.compose("", "", "") == ""

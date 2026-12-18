@@ -308,6 +308,12 @@ clients such as Hermes, Cline or Open WebUI work with every engine unchanged:
 - a reply that is not a command is asked again (up to twice); a command that
   matches no tool is answered `bash: <cmd>: command not found` first.
 
+The task is introduced as a person at the terminal of the machine that holds the files
+("I am at the terminal of a Linux machine ... You cannot see this machine, but I run whatever
+you tell me and paste the output back"). Asked to read a file itself, a chat model refuses;
+asked to guide that person, it answers with the command to run. This lives only here: the
+client keeps speaking the standard OpenAI tool-calling API.
+
 `ZEN_TOOL_STYLE=bash` stops listing the tools and lets the model improvise
 plain commands, for chat UIs that object to the catalog. Replies are best
 effort: the model may stray, and tools with large or nested schemas are

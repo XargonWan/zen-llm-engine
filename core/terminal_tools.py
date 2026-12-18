@@ -207,8 +207,22 @@ def split_conversation(
     return "\n\n".join(task), blocks
 
 
+#: Who is who. Asked "read this file" a chat model answers that it cannot reach files; asked
+#: to guide the person at the terminal of the machine that has them, it answers with the
+#: command to run. Live: 2 of 2 refusals became 2 of 2 commands, in English and in Italian,
+#: with and without the catalog. The frame is what turns the task into that second request.
+OPERATOR_INTRO = (
+    "I am at the terminal of a Linux machine that has the files this task is about. "
+    "You cannot see this machine, but I run whatever you tell me and paste the output back."
+)
+TASK_HEADING = "My task:"
+
+
 def compose(task: str, catalog: str, transcript: str, closing: bool = True) -> str:
-    parts = [p for p in (task.strip(), catalog.strip()) if p]
+    body = task.strip()
+    if body:
+        body = f"{OPERATOR_INTRO}\n\n{TASK_HEADING}\n{body}"
+    parts = [p for p in (body, catalog.strip()) if p]
     if transcript.strip():
         parts.append("Session so far:\n" + transcript.strip())
         if closing:
