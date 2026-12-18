@@ -377,3 +377,28 @@ def test_the_code_block_header_of_the_chat_ui_is_not_part_of_the_command():
 
 def test_a_line_without_an_icon_name_keeps_its_first_word():
     assert tt._lines("Bash is fine")[0] == "Bash is fine"
+
+
+def test_an_unnamed_value_goes_to_the_first_required_parameter_not_the_first_declared():
+    specs = tt.parse_tools(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "send_message",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "reply_to": {"type": "string"},
+                            "text": {"type": "string"},
+                            "interface_path": {"type": "string"},
+                        },
+                        "required": ["text", "interface_path"],
+                    },
+                },
+            }
+        ]
+    )
+    parsed = tt.parse_reply('send_message "Hello there" --interface_path a/b', specs)
+    assert parsed.kind == "call"
+    assert parsed.arguments == {"text": "Hello there", "interface_path": "a/b"}

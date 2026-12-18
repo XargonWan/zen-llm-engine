@@ -358,8 +358,12 @@ def _parse_line(line: str, specs: dict[str, Spec]) -> Reply | None:
             loaded = None
         if isinstance(loaded, dict):
             return Reply("call", spec.name, loaded, line)
+    # A value with no name goes to the first parameter still free, required ones first: in
+    # the declaration order the first one can be an optional ``reply_to``, and a message
+    # text ended up there.
+    by_need = sorted(params, key=lambda n: not params[n].required)
     for value in positional:
-        free = next((n for n in params if n not in args), None)
+        free = next((n for n in by_need if n not in args), None)
         if free is None:
             break
         args[free] = _coerce(value, params[free].type)
