@@ -328,3 +328,52 @@ def test_without_a_system_message_the_task_is_unchanged():
         [{"role": "user", "content": "Hi"}], lambda c: str(c)
     )
     assert task == "Hi"
+
+
+def test_a_command_with_no_output_is_replayed_as_such():
+    messages = [
+        {"role": "user", "content": "Do it."},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "ls_dir", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": ""},
+    ]
+    _, blocks = tt.split_conversation(messages, lambda c: str(c or ""))
+    assert blocks == [f"$ ls_dir\n{tt.NO_OUTPUT}"]
+
+
+def test_the_code_block_header_of_the_chat_ui_is_not_part_of_the_command():
+    spec = tt.parse_tools(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "document_extract_text",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                    },
+                },
+            }
+        ]
+    )
+    for reply in (
+        "Bash arrow_circle_down content_copy document_extract_text --path /a/b.odt",
+        "content_copy document_extract_text --path /a/b.odt",
+        "Bash\narrow_circle_down\ncontent_copy\ndocument_extract_text --path /a/b.odt",
+    ):
+        parsed = tt.parse_reply(reply, spec)
+        assert parsed.kind == "call" and parsed.name == "document_extract_text", reply
+        assert parsed.arguments == {"path": "/a/b.odt"}
+
+
+def test_a_line_without_an_icon_name_keeps_its_first_word():
+    assert tt._lines("Bash is fine")[0] == "Bash is fine"

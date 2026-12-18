@@ -167,6 +167,8 @@ def _loads(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+NO_OUTPUT = "(no output)"
+
 #: Roles that carry the client's standing instructions rather than the question.
 _NOTE_ROLES = frozenset({"system", "developer"})
 NOTES_HEADING = (
@@ -209,7 +211,9 @@ def split_conversation(
         elif role == "tool":
             slot = index_by_call.get(str(message.get("tool_call_id")))
             if slot is not None:
-                blocks[slot] += ("\n" + text) if text else ""
+                # A shell shows nothing for a command with no output, and a chat model
+                # cannot tell "nothing printed" from "the output was lost".
+                blocks[slot] += "\n" + (text or NO_OUTPUT)
             elif text:
                 blocks.append(text)
         elif role in _NOTE_ROLES and not started:
@@ -268,6 +272,14 @@ class Reply:
     summary: str = ""
 
 
+#: What a chat UI draws around a code block and the page text then carries: a language label
+#: and the names of its icon buttons ("Bash arrow_circle_down content_copy unzip -p ...").
+#: Only that header is removed, from the start of a line, and only when an icon name is in it.
+_UI_CHROME_RE = re.compile(
+    r"^(?:[A-Za-z+#.-]{1,20}\s+)?(?:(?:arrow_circle_down|content_copy|download|check)\s*)+(?=\S|$)"
+)
+
+
 def _lines(text: str) -> list[str]:
     body = text.strip()
     fenced = _FENCE_RE.findall(body)
@@ -275,7 +287,8 @@ def _lines(text: str) -> list[str]:
         body = "\n".join(fenced)
     out = []
     for raw in body.splitlines():
-        line = _PROMPT_PREFIX_RE.sub("", raw.strip()).strip().strip("`").strip()
+        line = _PROMPT_PREFIX_RE.sub("", _UI_CHROME_RE.sub("", raw.strip())).strip()
+        line = line.strip("`").strip()
         if line:
             out.append(line)
     return out
